@@ -1,0 +1,176 @@
+--- a/ora/playground/suite.py
++++ b/ora/playground/suite.py
+@@ -160,6 +160,7 @@
+                 await call({"type": "record", "id": "rec", "on": True, "path": str(path)})
+                 rec = lambda ev: st.send(msgpack.packb({"type": "record_event", "event": ev}, use_bin_type=True))  # noqa: E731
+             cap = await call({"type": "capture", "id": "c0", "quality": quality})
++            profile = {"observation_ready_ns": time.monotonic_ns()}
+             prompt = self.resolve_prompt(task, info.get("prompt") or "", self.cfg.get("prompt_overrides", {}).get(task))
+             live, updates = cap.get("prompt") or info.get("prompt"), []  # the task's own prompt, as the station has it
+             mpk = lambda kind, **p: md.send(msgpack.packb({"protocol_version": 6, "type": kind, "session_id": sid, **p}, use_bin_type=True))  # noqa: E731
+@@ -169,6 +170,9 @@
+             seq, lat, reasoning, tim, t_start, samp, limit, peak = 0, [], 0, [], time.time(), {}, [], 0
+             # live per-step token log (tail -f): one row per model debug event, i.e. per action turn
+             steps = open(Path(self.a.out) / task / f"seed-{seed:03d}.steps.jsonl", "w", buffering=1)
++            frames = Path(self.a.out) / task / f"frames-{seed}"
++            frames.mkdir(exist_ok=True)
++            audit = open(frames / "events.jsonl", "w", buffering=1)
+             out_tok = {"text": 0, "action": 0}
+
+             def frame(c):
+@@ -208,12 +212,16 @@
+                     return None
+
+             async def plan1(c):
++                (frames / f"{sent:04d}.jpg").write_bytes(c["images"][0])
+                 nonlocal seq, reasoning, peak
+                 await relay(c)
++                thought_end = None
+                 t0 = time.perf_counter()
+                 try:
+                     while True:
+                         obs = frame(c)
++                        if sent == 0 and "model_submit_ns" not in profile:
++                            profile["model_submit_ns"] = time.monotonic_ns()
+                         await mpk("observation", images=c["images"], **obs)
+                         if rec:
+                             await rec({"type": "observation", "capture_seq": c.get("capture_seq"), **obs})
+@@ -224,9 +232,16 @@
+                             if rec and t in REC_DOWN:
+                                 await rec({k: v for k, v in m.items() if k != "actions"})
+                             if t == "text_delta":
++                                if sent == 0 and "first_text_ns" not in profile:
++                                    profile["first_text_ns"] = time.monotonic_ns()
+                                 out_tok["text"] += len(m.get("token_ids") or ())
+                             if t == "action_chunk":
+-                                lat.append((time.perf_counter() - t0) * 1e3)
++                                if sent == 0:
++                                    profile["first_chunk_ns"] = time.monotonic_ns()
++                                received = time.perf_counter()
++                                lat.append((received - t0) * 1e3)
++                                with (frames / "turns.jsonl").open("a") as split:
++                                    print(json.dumps(dict(chunk=sent+1, thinking_ms=((thought_end or t0)-t0)*1000, action_ms=(received-(thought_end or t0))*1000)),file=split)
+                                 return m
+                             if t == "debug":  # the engine's applied sampling (arrives after its chunk)
+                                 samp[tuple(sorted((k, v) for k, v in m["fields"].items() if k.startswith("sampling.")))] = 1
+@@ -241,6 +256,9 @@
+                                                         **{k[7:]: f[k] for k in ("server.prepare_ms", "server.generate_ms", "server.decode_ms") if k in f},
+                                                         **{k: v for k, v in f.items() if k.startswith("tokens.")}}) + "\n")  # SGLang: in / out totals
+                             if t == "text_done":  # repeat_reasoning_observation: act on the same frame
++                                if sent == 0:
++                                    profile["first_text_done_ns"] = time.monotonic_ns()
++                                thought_end = time.perf_counter()
+                                 reasoning += 1
+                                 break
+                             if t == "observation_status" and m.get("status") in ("rejected", "stale"):
+@@ -257,6 +275,8 @@
+             async def execute(chunk):
+                 nonlocal sent
+                 last = sent == n - 1  # no successor: sequential (plays out), the others pipelined (lookahead)
++                if sent == 0:
++                    profile["execute_submit_ns"] = time.monotonic_ns()
+                 await st.send(msgpack.packb({"type": "execute", "id": f"pilot-{sent}", "actions": chunk["actions"], "speed": 1.0,
+                                              "turn_id": chunk.get("turn_id"), "observation_seq": chunk.get("observation_seq"),
+                                              **({"capture": quality} if last else {"pipeline": quality})}))
+@@ -283,15 +303,25 @@
+                         raise RuntimeError(m["error"])
+                     metrics = m.get("metrics") or m.get("exec_metrics") or {}
+                     tim.append(m.get("timing") or {})
++                    scored = m.get("exec_metrics") or metrics
++                    audit.write(json.dumps(dict(chunk=done, start_ns=profile["observation_ready_ns"], timing=tim[-1], score=scored))+"\n")
++                    if m.get("images"):
++                        (frames / f"{done:04d}.jpg").write_bytes(m["images"][0])
++                    if m.get("id") == "pilot-0":
++                        profile["first_finish_reply_ns"] = time.monotonic_ns()
++                        profile["station_first_timing"] = m.get("timing") or {}
+             if not metrics:  # ended before any chunk ran: score the scene as it stands
+                 metrics = (await call({"type": "capture", "id": "cf", "quality": 50})).get("metrics") or {}
+             saved = (await call({"type": "record", "id": "rec-off", "on": False}))["recording"] if rec else None
+             view = st.stats() if isinstance(st, ViewingLink) else None
++            elapsed = time.time() - t_start
++            for camera_index, initial_jpeg in enumerate(cap["images"]):
++                (Path(self.a.out) / task / f"seed-{seed:03d}-cam{camera_index}.jpg").write_bytes(initial_jpeg)
+             return {"view": view, "recording": saved, "status": "complete", "task": task, "seed": seed, "success": bool(metrics.get("success")), "chunks": done,
+                     "prompt_updates": updates, **({"policy_seed": policy_seed["seed"]} if policy_seed else {}),
+-                    "termination_reason": reason, "elapsed_seconds": time.time() - t_start, "reasoning_turns": reasoning,
++                    "termination_reason": reason, "elapsed_seconds": elapsed, "reasoning_turns": reasoning,
+                     "preset": setup[0], "sim_clock": setup[1], "revisions": self.rev, "prompt": prompt, "decode_options": decode, "image_quality": quality,
+-                    "camera_shapes": cap["shapes"], "model_ms": lat, "applied_sampling": [dict(x) for x in samp][:16],
++                    "profile_first_action": profile, "camera_shapes": cap["shapes"], "model_ms": lat, "applied_sampling": [dict(x) for x in samp][:16],
+                     "execute_ms": [x["execute_ms"] for x in tim if "execute_ms" in x], "resident_tokens_peak": peak or None,
+                     "metrics": {k: v for k, v in metrics.items() if not isinstance(v, (list, dict))},
+                     **({"status": "error", "success": False, "error": limit[0], "scene_success": bool(metrics.get("success"))}
+--- a/ora/playground/stations/abc_da.py
++++ b/ora/playground/stations/abc_da.py
+@@ -311,6 +311,8 @@
+             self.engine, self.had_started, self.homing = None, False, None
+             self.tail = self.prev = None  # planner history
+             self.idle_since, self.anchor20, self.last_identity = None, None, 0.0
++            self._audit_count = 0
++            self._audit_first = None
+             self.episode_done, self.task_success, self.underflows = False, False, 0
+             self.stalls, self.stall_s = 0, 0.0
+             self.rt = self.sim_clock == "realtime"  # the chosen clock, from this episode on
+@@ -427,7 +429,13 @@
+                                 f.set_exception(RuntimeError(self.fault))
+                     self.jobs, self.pending, self.engine = {}, collections.deque(), None
+                 t0 = env.data.time
+-                _, _, terminated, truncated, info = env.step(canonical(self.hold), render_obs=False)
++                command = canonical(self.hold)
++                if getattr(self, "_first_playback_tick", None) is not None:
++                    first_job, self._first_playback_tick = self._first_playback_tick, None
++                    first_job.first_step_ns = time.monotonic_ns()
++                _, _, terminated, truncated, info = env.step(command, render_obs=False)
++                if self._audit_first is None and self._audit_count and info.get("task_success"):
++                    self._audit_first = (time.monotonic_ns(), self._audit_count, float(env.data.time))
+                 if "task_success" in info:
+                     self.task_success = bool(info["task_success"])
+                 if (terminated or truncated) and not self.episode_done:  # the evaluator ended the episode (task_done)
+@@ -485,6 +493,8 @@
+             ready = max(job.prepared_at, now) if self.rt else min(job.prepared_at, e.last_time)  # lockstep: on time
+             e.enqueue(job.identity, job.knots, ready, stationary_arms=np.asarray(job.stationary, bool))
+             self.jobs[job.identity] = job
++            if not self.had_started and not e.started_once:
++                self._first_playback_tick = job
+         before = e.underflows
+         self.hold = e.sample(now)
+         self.underflows += e.underflows - before  # FOH lookahead not ready at a boundary (late chunk)
+@@ -493,10 +503,17 @@
+             job = self.jobs.get(identity)
+             if job is None:
+                 continue
++            if row == 0:
++                self._audit_count += 1
++                job.knot_zero_ns = time.monotonic_ns()
+             if row == 0 and not job.started.done():  # phase-locked capture: copy the state as the chunk starts
+                 job.started.set_result(self._copy())
+             if row == count:
++                job.playback_done_ns = time.monotonic_ns()
+                 self.metrics = self._evaluate()
++                if self._audit_first:
++                    self.metrics.update(first_goal_ns=self._audit_first[0], first_goal_chunk=self._audit_first[1], first_sim_time=self._audit_first[2])
++                self.metrics.update(audit_count=self._audit_count, audit_end_ns=job.playback_done_ns)
+                 job.done.set_result(self.metrics)
+                 del self.jobs[identity]
+         e.events.clear()
+--- a/ora/playground/station_server.py
++++ b/ora/playground/station_server.py
+@@ -448,7 +448,7 @@
+                                       **({"display_follows": True} if display else {})})  # fmt: skip
+                 sent, t1 = time.monotonic(), cap.get("t_copy")
+                 if t1 is not None:  # copy at the chunk start -> policy capture handed to the socket
+-                    timing.update(start_ms=(t1 - t0) * 1e3, cap_render_ms=(sent - t1) * 1e3, cap_send_ms=(sent - t1) * 1e3)
++                    timing.update(snapshot_ns=int(t1 * 1e9), start_ms=(t1 - t0) * 1e3, cap_render_ms=(sent - t1) * 1e3, cap_send_ms=(sent - t1) * 1e3)
+                 await ws.send(data)
+                 if display and not self.display_busy:
+                     self.display_busy = True
+@@ -460,6 +460,9 @@
+                 wake.set()
+             metrics = await asyncio.wrap_future(job.done)
+             timing["execute_ms"] = (time.monotonic() - t0) * 1e3
++            for key in ("first_step_ns", "knot_zero_ns", "playback_done_ns"):
++                if hasattr(job, key):
++                    timing[key] = getattr(job, key)
+             if self.rec is not None:
+                 self.rec.put("execution", {"event": "chunk_done", "chunk": job.identity, "metrics": dict(metrics or {})})
+             if m.get("capture") is not None:
