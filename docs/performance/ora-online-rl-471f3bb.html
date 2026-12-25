@@ -1,0 +1,380 @@
+<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Ora 在线 RL · H20 摆盘实测</title><style>*{box-sizing:border-box}body{margin:0;background:#f5f6f4;color:#192f35;font:15px/1.72 -apple-system,BlinkMacSystemFont,"Noto Sans SC","Microsoft YaHei",sans-serif;font-variant-numeric:tabular-nums}main{max-width:1110px;margin:auto;padding:45px 24px 90px}header{border-top:5px solid #0a6b64;padding-top:24px}h1,h2,h3{line-height:1.35;letter-spacing:-.02em}h1{font-size:clamp(26px,4.3vw,43px);margin:.4em 0 0}h2{font-size:24px;margin:2.1em 0 .65em}h3{font-size:18px;margin-top:1.6em}p{margin:.65em 0 .95em}a{color:#006861;text-underline-offset:3px}nav{display:flex;gap:20px;flex-wrap:wrap;font-size:14px;margin-top:20px}small,.sub,footer{font-size:13px;color:#526970}.tag{color:#0b655f;letter-spacing:.12em;font-size:13px;font-weight:bold}.cards{display:grid;grid-template-columns:repeat(4,1fr);gap:10px;margin:22px 0}.cards>div,.pane{background:white;border-radius:10px;padding:18px;border:1px solid #dae2de}.cards b{display:block;font-size:30px;line-height:1.4;color:#095f59}.cards small{display:block}.bar{height:36px;display:flex;overflow:hidden;border-radius:5px}.bar i{display:grid;place-items:center;color:#fff;font-size:13px;overflow:hidden;font-style:normal;white-space:nowrap}.legend{display:flex;flex-wrap:wrap;gap:5px 22px;margin-top:10px;font-size:13px}.legend i{display:inline-block;height:10px;width:10px;border-radius:2px;margin-right:6px}.scroll{overflow-x:auto;border:1px solid #dae2de;border-radius:9px;background:white;margin:.75em 0 1.15em}table{border-collapse:collapse;width:100%;font-size:14px}td,th{padding:9px 13px;text-align:right;white-space:nowrap;border-bottom:1px solid #e7edea}thead{background:#e1ebe6}th{font-weight:600;color:#244d48}td:first-child,th:first-child{text-align:left}tbody tr:last-child td{border-bottom:none}tbody tr:hover{background:#eff6f4}.level0 td{font-weight:650;background:#f0f5f3}.level1 td:first-child{padding-left:34px}.level2 td:first-child{padding-left:58px;color:#456364}.tree td:last-child,.tree th:last-child{text-align:left;white-space:normal;min-width:275px}.note{background:#fff5dc;border-left:4px solid #b06913;margin:17px 0;padding:13px 18px;color:#623d10}code{font-size:.91em;overflow-wrap:anywhere}summary{cursor:pointer;color:#09655e;padding:.7em 0}details{margin-bottom:16px}.matrix{display:grid;grid-template-columns:repeat(80,1fr);gap:2px;margin:4px 0 10px}.matrix span{display:block;min-height:24px;border-radius:2px}footer{margin-top:32px;padding-top:12px;border-top:1px solid #ccd9d5} @media(max-width:730px){main{padding:22px 13px}.cards{grid-template-columns:repeat(2,1fr)}.cards>div{padding:12px}.cards b{font-size:24px}.matrix{gap:1px}nav{gap:12px}td,th{padding:8px}}@media print{body{background:white;font-size:11pt}main{padding:0;max-width:none}.scroll{overflow:visible}table{font-size:9pt}td,th{padding:4px;white-space:normal}h2,h3{break-after:avoid}tr,.cards,.pane{break-inside:avoid}nav{display:none}*{print-color-adjust:exact}}</style></head><body><main>
+    <header><div class="tag">ORA　 /　 ABC MUJOCO　 /　 H20</div>
+    <h1>摆盘任务的在线策略更新</h1>
+    <p>单卡 FP8 采样 → 四卡更新完整语言策略 → 单卡重新量化并回采。每局上限 80 块，每块 5 个控制步，场景 0、一只盘子。</p>
+    <nav><a href="#flow">完整时间线</a><a href="#model">推理对照</a><a href="#abc">仿真与组等待</a><a href="#actor">训练与同步</a><a href="#gap">概率偏差</a><a href="#scope">运行依据</a></nav></header>
+    <div class="cards"><div>完整进程<b>486.9 s</b><small>启动至新策略验证退出</small></div><div>组采样<b>104.1 s</b><small>3.07 块/s，含保存及补采</small></div><div>思考生成均值<b>0.432 s</b><small>含首轮，旧版 4.506 s</small></div><div>摆盘成功<b>2 / 4</b><small>补采 0 组，终局二值奖励</small></div></div>
+    <p><b>同任务下，组采样吞吐为旧版的 2.55 倍。</b>稳态直接动作的生成 P50 由 442.9 降至 185.8 ms，思考后动作由 3889.3 降至 451.3 ms。采样配置和实际生成内容也有变化，不能把差额全部归给 DFlash2。</p>
+    <p><b>采样中占时最多的是每块必经的动作生成。</b> 320 次合计 59.20 s，占组采样的 56.9%。等待仿真回复占 26.3%，思考生成只占 5.0%。若只优化思考解码，可直接节省的时间有限。</p>
+    <p>四卡训练进程用时 135.1 s。从旧策略重算到 Adam 完成，最慢一张卡用时 54.9 s，其中最长反传 31.6 s。从新引擎进程启动到验证开始还要 107.4 s。两次启动合计占完整墙钟的 45.6%。一次性运行优先优化引擎启动和权重交接。持续训练需要另测常驻进程。旧版 3.88 s 仅更新头部，不能当作训练加速基线。</p>
+    <div class="note"><b>验证范围</b>　真实奖励产生了有效更新，主干与输出头共 264,819,986 个 BF16 存储值变化，重新量化后的抽检权重匹配。训练端两次前向的最大 |Δlogp| 为 0，采样与训练后端仍有显著动作分数偏差。全体决策平均比值 0.994，动作后四码的平均 |Δlogp| 为 0.940，文本为 0.019。采用 Miles 截断重要性采样，不能据此声称严格同策略或复现官方效果。</div>
+    <h2 id="flow">01　完整时间线</h2>
+<div class="pane"><div class="bar"><i style="background:#157268;width:23.604224690517338%" title="首次启动 114.74 s">首次启动</i><i style="background:#354e80;width:21.40789200990855%" title="组采样 104.07 s">组采样</i><i style="background:#9b5a20;width:1.206854398751399%" title="退出 5.87 s"></i><i style="background:#7a528c;width:27.793257451991018%" title="训练进程 135.11 s">训练进程</i><i style="background:#55727c;width:22.090115600796658%" title="重载启动 107.38 s">重载启动</i><i style="background:#78434b;width:2.66903599474208%" title="验证 12.97 s"></i><i style="background:#1b6178;width:1.2286198532929582%" title="退出 5.97 s"></i></div><div class="legend"><span><i style="background:#157268"></i>首次启动 114.74 s</span><span><i style="background:#354e80"></i>组采样 104.07 s</span><span><i style="background:#9b5a20"></i>退出 5.87 s</span><span><i style="background:#7a528c"></i>训练进程 135.11 s</span><span><i style="background:#55727c"></i>重载启动 107.38 s</span><span><i style="background:#78434b"></i>验证 12.97 s</span><span><i style="background:#1b6178"></i>退出 5.97 s</span></div></div>
+<p class="sub">顺序执行。色带覆盖三个子进程，另有 0.74 s 用于进程外调度和检查。训练进程包括导出新权重。重载启动包括新模拟器、解释器和引擎。</p>
+<div class="scroll"><table class="tree"><thead><tr><th>阶段</th><th>秒</th><th>计时口径</th></tr></thead><tbody><tr class="level0"><td>首次启动</td><td>114.743</td><td>从采样进程启动至首次 reset</td></tr><tr class="level1"><td>ABC 就绪</td><td>7.316</td><td>本机锁步服务启动</td></tr><tr class="level1"><td>策略、引擎与图初始化</td><td>68.859</td><td>包含加载、FP8 量化和图准备</td></tr><tr class="level1"><td>其余启动</td><td>38.568</td><td>进程、导入和连接等</td></tr><tr class="level0"><td>组采样</td><td>104.066</td><td>含组内保存和补采</td></tr><tr class="level1"><td>reset</td><td>1.348</td><td>含首帧采集及初态检查</td></tr><tr class="level1"><td>输入预处理</td><td>6.423</td><td>JPEG 解码和观测编码，视觉前向在生成内</td></tr><tr class="level1"><td>生成</td><td>64.386</td><td>从请求到全部 token 返回，包含视觉、prefill、decode 和传输</td></tr><tr class="level2"><td>思考生成</td><td>5.181</td><td>12 次，含开局</td></tr><tr class="level2"><td>动作生成</td><td>59.205</td><td>320 次，含首码路由</td></tr><tr class="level1"><td>返回整理与动作解码</td><td>2.207</td><td>含协议检查及 FSQ 解码</td></tr><tr class="level1"><td>等待模拟器返回</td><td>27.367</td><td>调用方等待，非纯物理执行</td></tr><tr class="level1"><td>轨迹写入</td><td>1.828</td><td>含 BF16 视觉特征</td></tr><tr class="level1"><td>其他采样开销</td><td>0.508</td><td>会话、内存拷贝、排空与调度</td></tr><tr class="level0"><td>退出采样进程</td><td>5.867</td><td>释放 v0 缓存和模拟器</td></tr><tr class="level0"><td>四卡训练进程</td><td>135.106</td><td>下表按 rank 0 的本地时钟展开</td></tr><tr class="level1"><td>读轨迹、组检查和权重加载</td><td>16.301</td><td>rank 0</td></tr><tr class="level1"><td>旧策略独立重算</td><td>9.629</td><td>rank 0</td></tr><tr class="level1"><td>可求导前向</td><td>11.209</td><td>rank 0</td></tr><tr class="level1"><td>损失及统计</td><td>2.078</td><td>rank 0</td></tr><tr class="level1"><td>反传和重计算</td><td>28.479</td><td>rank 0</td></tr><tr class="level1"><td>梯度通信前等待</td><td>2.751</td><td>rank 0</td></tr><tr class="level1"><td>梯度归并</td><td>0.089</td><td>rank 0</td></tr><tr class="level1"><td>Adam 和变化检查</td><td>0.423</td><td>rank 0</td></tr><tr class="level1"><td>更新后复算</td><td>6.428</td><td>rank 0</td></tr><tr class="level1"><td>保存分数和同步</td><td>1.316</td><td>rank 0</td></tr><tr class="level1"><td>导出 BF16 快照</td><td>15.518</td><td>rank 0</td></tr><tr class="level0"><td>新引擎启动</td><td>107.383</td><td>含新模拟器和进程，非纯权重传输</td></tr><tr class="level1"><td>ABC 就绪</td><td>5.429</td><td>新建锁步服务</td></tr><tr class="level1"><td>新策略加载与建图</td><td>62.322</td><td>含重新量化、子头和模型初始化</td></tr><tr class="level0"><td>新权重验证局</td><td>12.975</td><td>32 块，未纳入训练组</td></tr><tr class="level0"><td>退出与清理</td><td>5.972</td><td>关闭新会话及服务</td></tr></tbody></table></div>
+<p class="sub">缩进项包含在父项中。各 rank 同时执行，不能跨卡求和。进程启动、NCCL 初始化、清理等未细分部分保留在父项内。</p>
+<h2 id="model">02　相同摆盘任务的推理对照</h2>
+<div class="scroll"><table class=""><thead><tr><th>生成耗时 · ms</th><th>旧 / 新 n</th><th>旧均值</th><th>新均值</th><th>旧 P50</th><th>新 P50</th><th>新 P95</th><th>P50 比</th></tr></thead><tbody><tr><td>每局首块</td><td>4 / 4</td><td>7096.5</td><td>861.1</td><td>6428.0</td><td>631.6</td><td>1600.6</td><td>10.18×</td></tr><tr><td>稳态直接动作</td><td>305 / 308</td><td>444.4</td><td>186.1</td><td>442.9</td><td>185.8</td><td>190.5</td><td>2.38×</td></tr><tr><td>稳态思考后动作</td><td>11 / 8</td><td>4140.3</td><td>453.5</td><td>3889.3</td><td>451.3</td><td>505.5</td><td>8.62×</td></tr><tr><td>首轮思考</td><td>4 / 4</td><td>6685.0</td><td>709.3</td><td>6019.8</td><td>484.2</td><td>1435.5</td><td>12.43×</td></tr><tr><td>稳态思考</td><td>11 / 8</td><td>3713.5</td><td>293.0</td><td>3464.2</td><td>293.4</td><td>343.2</td><td>11.81×</td></tr><tr><td>全部思考</td><td>15 / 12</td><td>4505.9</td><td>431.8</td><td>4107.7</td><td>309.9</td><td>1435.5</td><td>13.26×</td></tr><tr><td>全部动作调用</td><td>320 / 320</td><td>443.4</td><td>185.0</td><td>442.5</td><td>185.7</td><td>190.5</td><td>2.38×</td></tr></tbody></table></div>
+<p>本进程第一次思考 1.436 s，旧版全部思考均值与新版之比为 10.44 倍。每块把同一观测的思考与随后动作生成相加，稳态剔除每局首块，含后续首次触发的形状。分位数取各块实际总和，P95 用最近秩。前三类加入输入预处理和返回整理后的 P50 分别为 674.6、211.1、497.3 ms，均不含执行仿真。</p>
+<div class="scroll"><table class=""><thead><tr><th>每次均值 · ms</th><th>次数</th><th>预处理</th><th>至 prefill 返回</th><th>后续验证</th><th>至主机返回</th><th>整理/解码</th><th>生成合计</th></tr></thead><tbody><tr><td>开场思考</td><td>4</td><td>37.2</td><td>329.3</td><td>344.9</td><td>35.1</td><td>0.9</td><td>709.3</td></tr><tr><td>后续思考</td><td>8</td><td>19.0</td><td>60.5</td><td>202.9</td><td>29.6</td><td>1.2</td><td>293.0</td></tr><tr><td>动作</td><td>320</td><td>19.1</td><td>59.3</td><td>99.2</td><td>26.6</td><td>6.9</td><td>185.0</td></tr></tbody></table></div>
+<p class="sub">生成合计为中间三列之和。调度器时钟与客户端同机，prefill 返回前还含图像传输、视觉和排队。主机传输包含分数与视觉特征返回。异步 CUDA 工作可能跨边界，无法单独拆出 ViT 内核。</p>
+<div class="scroll"><table class=""><thead><tr><th>思考</th><th>轮</th><th>内容 token</th><th>生成 s</th><th>端到端 tok/s</th><th>验证段 s</th><th>验证段 tok/s</th><th>草稿接受率</th></tr></thead><tbody><tr><td>每局开场</td><td>4</td><td>630</td><td>2.837</td><td>222.0</td><td>1.380</td><td>456.6</td><td>25.8%</td></tr><tr><td>后续思考</td><td>8</td><td>734</td><td>2.344</td><td>313.2</td><td>1.623</td><td>452.2</td><td>34.8%</td></tr><tr><td>全部思考</td><td>12</td><td>1364</td><td>5.181</td><td>263.3</td><td>3.003</td><td>454.2</td><td>30.1%</td></tr></tbody></table></div>
+<p class="sub">只计思考内容，排除路由、停止符、强制换行和哨兵。端到端计入视觉及 prefill。验证段从调度器返回 prefill 到最后一次验证返回，含强制后缀和调度，未单独测量 GPU 内核吞吐。草稿接受率使用引擎上报的正确草稿数除以提议数，仅统计文本轮。</p>
+<div class="pane"><b>每局的生成顺序</b><p class="sub">每格为一块。蓝绿表示直接动作，橙色表示先思考。悬停查看实测生成时间。</p>
+<small>种子 1200　奖励 1</small><div class="matrix">
+<span style="background:#b86a21" title="第 0 块 · 1600.6 ms"></span>
+<span style="background:#167c76" title="第 1 块 · 151.8 ms"></span>
+<span style="background:#167c76" title="第 2 块 · 271.9 ms"></span>
+<span style="background:#167c76" title="第 3 块 · 184.8 ms"></span>
+<span style="background:#167c76" title="第 4 块 · 184.1 ms"></span>
+<span style="background:#167c76" title="第 5 块 · 184.4 ms"></span>
+<span style="background:#167c76" title="第 6 块 · 183.0 ms"></span>
+<span style="background:#167c76" title="第 7 块 · 183.4 ms"></span>
+<span style="background:#167c76" title="第 8 块 · 183.2 ms"></span>
+<span style="background:#167c76" title="第 9 块 · 183.3 ms"></span>
+<span style="background:#167c76" title="第 10 块 · 184.3 ms"></span>
+<span style="background:#167c76" title="第 11 块 · 184.0 ms"></span>
+<span style="background:#167c76" title="第 12 块 · 183.6 ms"></span>
+<span style="background:#167c76" title="第 13 块 · 184.4 ms"></span>
+<span style="background:#167c76" title="第 14 块 · 183.8 ms"></span>
+<span style="background:#167c76" title="第 15 块 · 183.9 ms"></span>
+<span style="background:#b86a21" title="第 16 块 · 466.9 ms"></span>
+<span style="background:#167c76" title="第 17 块 · 185.7 ms"></span>
+<span style="background:#167c76" title="第 18 块 · 185.3 ms"></span>
+<span style="background:#167c76" title="第 19 块 · 186.2 ms"></span>
+<span style="background:#167c76" title="第 20 块 · 185.9 ms"></span>
+<span style="background:#167c76" title="第 21 块 · 185.0 ms"></span>
+<span style="background:#167c76" title="第 22 块 · 185.3 ms"></span>
+<span style="background:#167c76" title="第 23 块 · 186.3 ms"></span>
+<span style="background:#167c76" title="第 24 块 · 185.8 ms"></span>
+<span style="background:#167c76" title="第 25 块 · 184.9 ms"></span>
+<span style="background:#b86a21" title="第 26 块 · 505.5 ms"></span>
+<span style="background:#167c76" title="第 27 块 · 187.1 ms"></span>
+<span style="background:#167c76" title="第 28 块 · 186.1 ms"></span>
+<span style="background:#167c76" title="第 29 块 · 186.7 ms"></span>
+<span style="background:#167c76" title="第 30 块 · 192.8 ms"></span>
+<span style="background:#167c76" title="第 31 块 · 187.3 ms"></span>
+<span style="background:#167c76" title="第 32 块 · 189.0 ms"></span>
+<span style="background:#b86a21" title="第 33 块 · 429.2 ms"></span>
+<span style="background:#167c76" title="第 34 块 · 188.6 ms"></span>
+<span style="background:#167c76" title="第 35 块 · 188.5 ms"></span>
+<span style="background:#167c76" title="第 36 块 · 189.0 ms"></span>
+<span style="background:#167c76" title="第 37 块 · 188.9 ms"></span>
+<span style="background:#167c76" title="第 38 块 · 189.0 ms"></span>
+<span style="background:#167c76" title="第 39 块 · 189.7 ms"></span>
+<span style="background:#167c76" title="第 40 块 · 188.9 ms"></span>
+<span style="background:#167c76" title="第 41 块 · 189.5 ms"></span>
+<span style="background:#167c76" title="第 42 块 · 188.8 ms"></span>
+<span style="background:#167c76" title="第 43 块 · 190.3 ms"></span>
+<span style="background:#167c76" title="第 44 块 · 189.2 ms"></span>
+<span style="background:#167c76" title="第 45 块 · 189.0 ms"></span>
+<span style="background:#167c76" title="第 46 块 · 189.8 ms"></span>
+<span style="background:#167c76" title="第 47 块 · 189.3 ms"></span>
+<span style="background:#167c76" title="第 48 块 · 189.1 ms"></span>
+<span style="background:#167c76" title="第 49 块 · 189.2 ms"></span>
+<span style="background:#167c76" title="第 50 块 · 188.8 ms"></span>
+<span style="background:#167c76" title="第 51 块 · 189.1 ms"></span>
+<span style="background:#167c76" title="第 52 块 · 193.0 ms"></span>
+<span style="background:#167c76" title="第 53 块 · 188.9 ms"></span>
+<span style="background:#167c76" title="第 54 块 · 188.4 ms"></span>
+<span style="background:#167c76" title="第 55 块 · 192.5 ms"></span>
+<span style="background:#167c76" title="第 56 块 · 188.5 ms"></span>
+<span style="background:#167c76" title="第 57 块 · 190.0 ms"></span>
+<span style="background:#167c76" title="第 58 块 · 189.1 ms"></span>
+<span style="background:#167c76" title="第 59 块 · 189.6 ms"></span>
+<span style="background:#167c76" title="第 60 块 · 188.8 ms"></span>
+<span style="background:#167c76" title="第 61 块 · 189.2 ms"></span>
+<span style="background:#b86a21" title="第 62 块 · 478.8 ms"></span>
+<span style="background:#167c76" title="第 63 块 · 191.5 ms"></span>
+<span style="background:#167c76" title="第 64 块 · 190.6 ms"></span>
+<span style="background:#167c76" title="第 65 块 · 190.9 ms"></span>
+<span style="background:#167c76" title="第 66 块 · 192.8 ms"></span>
+<span style="background:#167c76" title="第 67 块 · 191.0 ms"></span>
+<span style="background:#167c76" title="第 68 块 · 190.3 ms"></span>
+<span style="background:#167c76" title="第 69 块 · 190.5 ms"></span>
+<span style="background:#167c76" title="第 70 块 · 190.4 ms"></span>
+<span style="background:#167c76" title="第 71 块 · 190.5 ms"></span>
+<span style="background:#167c76" title="第 72 块 · 189.9 ms"></span>
+<span style="background:#167c76" title="第 73 块 · 190.6 ms"></span>
+<span style="background:#167c76" title="第 74 块 · 190.3 ms"></span>
+<span style="background:#167c76" title="第 75 块 · 190.3 ms"></span>
+<span style="background:#167c76" title="第 76 块 · 191.3 ms"></span>
+<span style="background:#167c76" title="第 77 块 · 191.8 ms"></span>
+<span style="background:#167c76" title="第 78 块 · 192.1 ms"></span>
+<span style="background:#167c76" title="第 79 块 · 190.0 ms"></span>
+</div>
+<small>种子 1201　奖励 1</small><div class="matrix">
+<span style="background:#b86a21" title="第 0 块 · 600.8 ms"></span>
+<span style="background:#167c76" title="第 1 块 · 154.7 ms"></span>
+<span style="background:#167c76" title="第 2 块 · 183.3 ms"></span>
+<span style="background:#167c76" title="第 3 块 · 184.0 ms"></span>
+<span style="background:#167c76" title="第 4 块 · 183.4 ms"></span>
+<span style="background:#167c76" title="第 5 块 · 184.1 ms"></span>
+<span style="background:#167c76" title="第 6 块 · 184.2 ms"></span>
+<span style="background:#167c76" title="第 7 块 · 183.6 ms"></span>
+<span style="background:#167c76" title="第 8 块 · 185.0 ms"></span>
+<span style="background:#167c76" title="第 9 块 · 188.0 ms"></span>
+<span style="background:#167c76" title="第 10 块 · 184.1 ms"></span>
+<span style="background:#167c76" title="第 11 块 · 184.1 ms"></span>
+<span style="background:#167c76" title="第 12 块 · 182.5 ms"></span>
+<span style="background:#167c76" title="第 13 块 · 182.7 ms"></span>
+<span style="background:#167c76" title="第 14 块 · 182.7 ms"></span>
+<span style="background:#167c76" title="第 15 块 · 184.3 ms"></span>
+<span style="background:#167c76" title="第 16 块 · 183.7 ms"></span>
+<span style="background:#167c76" title="第 17 块 · 183.7 ms"></span>
+<span style="background:#167c76" title="第 18 块 · 183.9 ms"></span>
+<span style="background:#167c76" title="第 19 块 · 183.6 ms"></span>
+<span style="background:#167c76" title="第 20 块 · 185.9 ms"></span>
+<span style="background:#167c76" title="第 21 块 · 184.2 ms"></span>
+<span style="background:#167c76" title="第 22 块 · 184.2 ms"></span>
+<span style="background:#167c76" title="第 23 块 · 183.0 ms"></span>
+<span style="background:#167c76" title="第 24 块 · 184.2 ms"></span>
+<span style="background:#167c76" title="第 25 块 · 184.0 ms"></span>
+<span style="background:#167c76" title="第 26 块 · 184.1 ms"></span>
+<span style="background:#167c76" title="第 27 块 · 182.8 ms"></span>
+<span style="background:#167c76" title="第 28 块 · 184.8 ms"></span>
+<span style="background:#167c76" title="第 29 块 · 184.1 ms"></span>
+<span style="background:#167c76" title="第 30 块 · 182.7 ms"></span>
+<span style="background:#167c76" title="第 31 块 · 184.1 ms"></span>
+<span style="background:#167c76" title="第 32 块 · 185.2 ms"></span>
+<span style="background:#167c76" title="第 33 块 · 183.4 ms"></span>
+<span style="background:#167c76" title="第 34 块 · 184.2 ms"></span>
+<span style="background:#167c76" title="第 35 块 · 188.1 ms"></span>
+<span style="background:#167c76" title="第 36 块 · 183.2 ms"></span>
+<span style="background:#167c76" title="第 37 块 · 183.7 ms"></span>
+<span style="background:#167c76" title="第 38 块 · 183.7 ms"></span>
+<span style="background:#167c76" title="第 39 块 · 184.1 ms"></span>
+<span style="background:#167c76" title="第 40 块 · 184.0 ms"></span>
+<span style="background:#167c76" title="第 41 块 · 183.7 ms"></span>
+<span style="background:#b86a21" title="第 42 块 · 409.2 ms"></span>
+<span style="background:#167c76" title="第 43 块 · 185.4 ms"></span>
+<span style="background:#167c76" title="第 44 块 · 185.8 ms"></span>
+<span style="background:#167c76" title="第 45 块 · 185.9 ms"></span>
+<span style="background:#167c76" title="第 46 块 · 184.9 ms"></span>
+<span style="background:#167c76" title="第 47 块 · 185.9 ms"></span>
+<span style="background:#167c76" title="第 48 块 · 186.0 ms"></span>
+<span style="background:#167c76" title="第 49 块 · 185.7 ms"></span>
+<span style="background:#167c76" title="第 50 块 · 185.4 ms"></span>
+<span style="background:#167c76" title="第 51 块 · 185.4 ms"></span>
+<span style="background:#167c76" title="第 52 块 · 185.8 ms"></span>
+<span style="background:#167c76" title="第 53 块 · 185.9 ms"></span>
+<span style="background:#167c76" title="第 54 块 · 187.0 ms"></span>
+<span style="background:#167c76" title="第 55 块 · 186.1 ms"></span>
+<span style="background:#167c76" title="第 56 块 · 186.7 ms"></span>
+<span style="background:#167c76" title="第 57 块 · 186.0 ms"></span>
+<span style="background:#167c76" title="第 58 块 · 186.2 ms"></span>
+<span style="background:#167c76" title="第 59 块 · 185.3 ms"></span>
+<span style="background:#167c76" title="第 60 块 · 185.6 ms"></span>
+<span style="background:#167c76" title="第 61 块 · 185.9 ms"></span>
+<span style="background:#167c76" title="第 62 块 · 185.4 ms"></span>
+<span style="background:#167c76" title="第 63 块 · 186.6 ms"></span>
+<span style="background:#167c76" title="第 64 块 · 185.5 ms"></span>
+<span style="background:#167c76" title="第 65 块 · 185.7 ms"></span>
+<span style="background:#167c76" title="第 66 块 · 186.9 ms"></span>
+<span style="background:#167c76" title="第 67 块 · 185.9 ms"></span>
+<span style="background:#167c76" title="第 68 块 · 185.7 ms"></span>
+<span style="background:#167c76" title="第 69 块 · 186.2 ms"></span>
+<span style="background:#167c76" title="第 70 块 · 185.8 ms"></span>
+<span style="background:#167c76" title="第 71 块 · 185.4 ms"></span>
+<span style="background:#167c76" title="第 72 块 · 184.9 ms"></span>
+<span style="background:#167c76" title="第 73 块 · 186.4 ms"></span>
+<span style="background:#167c76" title="第 74 块 · 185.6 ms"></span>
+<span style="background:#167c76" title="第 75 块 · 184.5 ms"></span>
+<span style="background:#167c76" title="第 76 块 · 185.3 ms"></span>
+<span style="background:#167c76" title="第 77 块 · 185.8 ms"></span>
+<span style="background:#167c76" title="第 78 块 · 190.4 ms"></span>
+<span style="background:#167c76" title="第 79 块 · 185.4 ms"></span>
+</div>
+<small>种子 1202　奖励 0</small><div class="matrix">
+<span style="background:#b86a21" title="第 0 块 · 580.6 ms"></span>
+<span style="background:#167c76" title="第 1 块 · 155.2 ms"></span>
+<span style="background:#167c76" title="第 2 块 · 184.1 ms"></span>
+<span style="background:#167c76" title="第 3 块 · 184.0 ms"></span>
+<span style="background:#167c76" title="第 4 块 · 183.7 ms"></span>
+<span style="background:#167c76" title="第 5 块 · 184.2 ms"></span>
+<span style="background:#167c76" title="第 6 块 · 184.4 ms"></span>
+<span style="background:#167c76" title="第 7 块 · 183.8 ms"></span>
+<span style="background:#167c76" title="第 8 块 · 184.6 ms"></span>
+<span style="background:#167c76" title="第 9 块 · 184.0 ms"></span>
+<span style="background:#167c76" title="第 10 块 · 184.3 ms"></span>
+<span style="background:#167c76" title="第 11 块 · 183.7 ms"></span>
+<span style="background:#167c76" title="第 12 块 · 184.3 ms"></span>
+<span style="background:#167c76" title="第 13 块 · 183.3 ms"></span>
+<span style="background:#167c76" title="第 14 块 · 184.2 ms"></span>
+<span style="background:#167c76" title="第 15 块 · 183.7 ms"></span>
+<span style="background:#167c76" title="第 16 块 · 183.4 ms"></span>
+<span style="background:#167c76" title="第 17 块 · 183.5 ms"></span>
+<span style="background:#167c76" title="第 18 块 · 183.9 ms"></span>
+<span style="background:#167c76" title="第 19 块 · 183.6 ms"></span>
+<span style="background:#b86a21" title="第 20 块 · 436.1 ms"></span>
+<span style="background:#167c76" title="第 21 块 · 185.4 ms"></span>
+<span style="background:#167c76" title="第 22 块 · 185.3 ms"></span>
+<span style="background:#167c76" title="第 23 块 · 184.8 ms"></span>
+<span style="background:#167c76" title="第 24 块 · 185.0 ms"></span>
+<span style="background:#167c76" title="第 25 块 · 186.0 ms"></span>
+<span style="background:#167c76" title="第 26 块 · 185.5 ms"></span>
+<span style="background:#167c76" title="第 27 块 · 185.6 ms"></span>
+<span style="background:#167c76" title="第 28 块 · 185.2 ms"></span>
+<span style="background:#167c76" title="第 29 块 · 185.5 ms"></span>
+<span style="background:#167c76" title="第 30 块 · 185.7 ms"></span>
+<span style="background:#167c76" title="第 31 块 · 185.2 ms"></span>
+<span style="background:#167c76" title="第 32 块 · 187.0 ms"></span>
+<span style="background:#167c76" title="第 33 块 · 189.0 ms"></span>
+<span style="background:#167c76" title="第 34 块 · 185.6 ms"></span>
+<span style="background:#167c76" title="第 35 块 · 185.4 ms"></span>
+<span style="background:#167c76" title="第 36 块 · 185.9 ms"></span>
+<span style="background:#167c76" title="第 37 块 · 185.8 ms"></span>
+<span style="background:#167c76" title="第 38 块 · 184.5 ms"></span>
+<span style="background:#167c76" title="第 39 块 · 185.9 ms"></span>
+<span style="background:#167c76" title="第 40 块 · 185.3 ms"></span>
+<span style="background:#167c76" title="第 41 块 · 185.5 ms"></span>
+<span style="background:#167c76" title="第 42 块 · 185.9 ms"></span>
+<span style="background:#b86a21" title="第 43 块 · 466.5 ms"></span>
+<span style="background:#167c76" title="第 44 块 · 187.3 ms"></span>
+<span style="background:#167c76" title="第 45 块 · 187.0 ms"></span>
+<span style="background:#167c76" title="第 46 块 · 186.4 ms"></span>
+<span style="background:#167c76" title="第 47 块 · 186.7 ms"></span>
+<span style="background:#167c76" title="第 48 块 · 187.3 ms"></span>
+<span style="background:#167c76" title="第 49 块 · 186.6 ms"></span>
+<span style="background:#167c76" title="第 50 块 · 187.2 ms"></span>
+<span style="background:#167c76" title="第 51 块 · 187.3 ms"></span>
+<span style="background:#167c76" title="第 52 块 · 187.6 ms"></span>
+<span style="background:#167c76" title="第 53 块 · 187.2 ms"></span>
+<span style="background:#167c76" title="第 54 块 · 186.9 ms"></span>
+<span style="background:#167c76" title="第 55 块 · 188.3 ms"></span>
+<span style="background:#167c76" title="第 56 块 · 192.9 ms"></span>
+<span style="background:#167c76" title="第 57 块 · 185.5 ms"></span>
+<span style="background:#167c76" title="第 58 块 · 187.2 ms"></span>
+<span style="background:#167c76" title="第 59 块 · 186.9 ms"></span>
+<span style="background:#167c76" title="第 60 块 · 185.8 ms"></span>
+<span style="background:#167c76" title="第 61 块 · 187.2 ms"></span>
+<span style="background:#167c76" title="第 62 块 · 187.5 ms"></span>
+<span style="background:#167c76" title="第 63 块 · 186.5 ms"></span>
+<span style="background:#167c76" title="第 64 块 · 187.3 ms"></span>
+<span style="background:#167c76" title="第 65 块 · 186.2 ms"></span>
+<span style="background:#167c76" title="第 66 块 · 187.7 ms"></span>
+<span style="background:#167c76" title="第 67 块 · 192.6 ms"></span>
+<span style="background:#167c76" title="第 68 块 · 187.5 ms"></span>
+<span style="background:#167c76" title="第 69 块 · 187.0 ms"></span>
+<span style="background:#167c76" title="第 70 块 · 187.2 ms"></span>
+<span style="background:#167c76" title="第 71 块 · 188.3 ms"></span>
+<span style="background:#167c76" title="第 72 块 · 186.5 ms"></span>
+<span style="background:#167c76" title="第 73 块 · 186.8 ms"></span>
+<span style="background:#167c76" title="第 74 块 · 187.5 ms"></span>
+<span style="background:#167c76" title="第 75 块 · 187.2 ms"></span>
+<span style="background:#167c76" title="第 76 块 · 187.5 ms"></span>
+<span style="background:#167c76" title="第 77 块 · 187.2 ms"></span>
+<span style="background:#167c76" title="第 78 块 · 186.3 ms"></span>
+<span style="background:#167c76" title="第 79 块 · 187.7 ms"></span>
+</div>
+<small>种子 1203　奖励 0</small><div class="matrix">
+<span style="background:#b86a21" title="第 0 块 · 662.4 ms"></span>
+<span style="background:#167c76" title="第 1 块 · 155.4 ms"></span>
+<span style="background:#167c76" title="第 2 块 · 184.0 ms"></span>
+<span style="background:#167c76" title="第 3 块 · 184.8 ms"></span>
+<span style="background:#167c76" title="第 4 块 · 184.0 ms"></span>
+<span style="background:#167c76" title="第 5 块 · 184.1 ms"></span>
+<span style="background:#b86a21" title="第 6 块 · 436.1 ms"></span>
+<span style="background:#167c76" title="第 7 块 · 185.8 ms"></span>
+<span style="background:#167c76" title="第 8 块 · 185.9 ms"></span>
+<span style="background:#167c76" title="第 9 块 · 185.8 ms"></span>
+<span style="background:#167c76" title="第 10 块 · 185.6 ms"></span>
+<span style="background:#167c76" title="第 11 块 · 185.3 ms"></span>
+<span style="background:#167c76" title="第 12 块 · 185.9 ms"></span>
+<span style="background:#167c76" title="第 13 块 · 186.1 ms"></span>
+<span style="background:#167c76" title="第 14 块 · 185.7 ms"></span>
+<span style="background:#167c76" title="第 15 块 · 185.7 ms"></span>
+<span style="background:#167c76" title="第 16 块 · 185.8 ms"></span>
+<span style="background:#167c76" title="第 17 块 · 185.6 ms"></span>
+<span style="background:#167c76" title="第 18 块 · 186.8 ms"></span>
+<span style="background:#167c76" title="第 19 块 · 186.1 ms"></span>
+<span style="background:#167c76" title="第 20 块 · 185.5 ms"></span>
+<span style="background:#167c76" title="第 21 块 · 185.5 ms"></span>
+<span style="background:#167c76" title="第 22 块 · 186.1 ms"></span>
+<span style="background:#167c76" title="第 23 块 · 185.7 ms"></span>
+<span style="background:#167c76" title="第 24 块 · 186.2 ms"></span>
+<span style="background:#167c76" title="第 25 块 · 185.9 ms"></span>
+<span style="background:#167c76" title="第 26 块 · 186.0 ms"></span>
+<span style="background:#167c76" title="第 27 块 · 186.2 ms"></span>
+<span style="background:#167c76" title="第 28 块 · 184.6 ms"></span>
+<span style="background:#167c76" title="第 29 块 · 186.2 ms"></span>
+<span style="background:#167c76" title="第 30 块 · 186.9 ms"></span>
+<span style="background:#167c76" title="第 31 块 · 185.4 ms"></span>
+<span style="background:#167c76" title="第 32 块 · 185.5 ms"></span>
+<span style="background:#167c76" title="第 33 块 · 185.8 ms"></span>
+<span style="background:#167c76" title="第 34 块 · 185.3 ms"></span>
+<span style="background:#167c76" title="第 35 块 · 185.9 ms"></span>
+<span style="background:#167c76" title="第 36 块 · 186.5 ms"></span>
+<span style="background:#167c76" title="第 37 块 · 185.9 ms"></span>
+<span style="background:#167c76" title="第 38 块 · 186.5 ms"></span>
+<span style="background:#167c76" title="第 39 块 · 185.9 ms"></span>
+<span style="background:#167c76" title="第 40 块 · 185.8 ms"></span>
+<span style="background:#167c76" title="第 41 块 · 185.9 ms"></span>
+<span style="background:#167c76" title="第 42 块 · 187.1 ms"></span>
+<span style="background:#167c76" title="第 43 块 · 185.2 ms"></span>
+<span style="background:#167c76" title="第 44 块 · 185.6 ms"></span>
+<span style="background:#167c76" title="第 45 块 · 185.8 ms"></span>
+<span style="background:#167c76" title="第 46 块 · 185.2 ms"></span>
+<span style="background:#167c76" title="第 47 块 · 185.9 ms"></span>
+<span style="background:#167c76" title="第 48 块 · 185.3 ms"></span>
+<span style="background:#167c76" title="第 49 块 · 185.4 ms"></span>
+<span style="background:#167c76" title="第 50 块 · 185.6 ms"></span>
+<span style="background:#167c76" title="第 51 块 · 185.8 ms"></span>
+<span style="background:#167c76" title="第 52 块 · 185.2 ms"></span>
+<span style="background:#167c76" title="第 53 块 · 185.6 ms"></span>
+<span style="background:#167c76" title="第 54 块 · 187.2 ms"></span>
+<span style="background:#167c76" title="第 55 块 · 186.8 ms"></span>
+<span style="background:#167c76" title="第 56 块 · 185.6 ms"></span>
+<span style="background:#167c76" title="第 57 块 · 185.6 ms"></span>
+<span style="background:#167c76" title="第 58 块 · 185.8 ms"></span>
+<span style="background:#167c76" title="第 59 块 · 184.9 ms"></span>
+<span style="background:#167c76" title="第 60 块 · 185.6 ms"></span>
+<span style="background:#167c76" title="第 61 块 · 184.5 ms"></span>
+<span style="background:#167c76" title="第 62 块 · 185.5 ms"></span>
+<span style="background:#167c76" title="第 63 块 · 185.7 ms"></span>
+<span style="background:#167c76" title="第 64 块 · 185.1 ms"></span>
+<span style="background:#167c76" title="第 65 块 · 188.9 ms"></span>
+<span style="background:#167c76" title="第 66 块 · 187.1 ms"></span>
+<span style="background:#167c76" title="第 67 块 · 184.6 ms"></span>
+<span style="background:#167c76" title="第 68 块 · 185.9 ms"></span>
+<span style="background:#167c76" title="第 69 块 · 185.9 ms"></span>
+<span style="background:#167c76" title="第 70 块 · 186.1 ms"></span>
+<span style="background:#167c76" title="第 71 块 · 185.7 ms"></span>
+<span style="background:#167c76" title="第 72 块 · 186.1 ms"></span>
+<span style="background:#167c76" title="第 73 块 · 186.0 ms"></span>
+<span style="background:#167c76" title="第 74 块 · 185.5 ms"></span>
+<span style="background:#167c76" title="第 75 块 · 185.4 ms"></span>
+<span style="background:#167c76" title="第 76 块 · 185.6 ms"></span>
+<span style="background:#167c76" title="第 77 块 · 185.2 ms"></span>
+<span style="background:#167c76" title="第 78 块 · 189.0 ms"></span>
+<span style="background:#167c76" title="第 79 块 · 185.7 ms"></span>
+</div>
+</div><h2 id="abc">03　仿真、组等待和补采</h2>
+<div class="scroll"><table class=""><thead><tr><th>种子</th><th>奖励</th><th>块</th><th>reset s</th><th>单局 s</th><th>保存 s</th><th>等待回复 s</th><th>执行累计 s</th><th>到组结束 s</th></tr></thead><tbody><tr><td>1200</td><td>1</td><td>80</td><td>0.345</td><td>28.637</td><td>0.433</td><td>8.114</td><td>33.253</td><td>74.996</td></tr><tr><td>1201</td><td>1</td><td>80</td><td>0.316</td><td>24.169</td><td>0.550</td><td>6.229</td><td>29.050</td><td>50.275</td></tr><tr><td>1202</td><td>0</td><td>80</td><td>0.343</td><td>24.203</td><td>0.424</td><td>5.893</td><td>28.896</td><td>25.646</td></tr><tr><td>1203</td><td>0</td><td>80</td><td>0.343</td><td>25.222</td><td>0.421</td><td>7.131</td><td>30.726</td><td>0.000</td></tr></tbody></table></div>
+<p>一个环境串行采样。到组结束指本局保存后直到最后一局写入结束的延迟，各局等待区间重叠。共 1 组、0 组同奖补采，所有尝试计入采样墙钟。有效组奖励 [1, 1, 0, 0]，优势 [0.5, 0.5, -0.5, -0.5]。训练样本的采集吞吐为 0.038 局/s。</p>
+<div class="scroll"><table class=""><thead><tr><th>区间</th><th>墙钟并集 s</th><th>与模型重叠 s</th><th>与 generate 重叠 s</th></tr></thead><tbody><tr><td>执行请求到返回</td><td>96.812</td><td>69.099</td><td>60.941</td></tr><tr><td>环境 step</td><td>41.755</td><td>20.093</td><td>15.027</td></tr></tbody></table></div>
+<p class="sub">同机单调时钟求交集，320 条执行请求、26864 次环境 step。模型区间含预处理、生成和动作解码。环境 step 含 Python 封装，不是纯 MuJoCo 内核。流水线返回观测后可以继续推理，执行累计和调用方等待均不能再加到墙钟上。</p>
+<h2 id="actor">04　全语言策略训练和权重同步</h2>
+<div class="scroll"><table class=""><thead><tr><th>rank</th><th>序列长度</th><th>加载</th><th>旧重算</th><th>前向</th><th>损失</th><th>反传</th><th>等待</th><th>归并</th><th>Adam</th><th>新复算</th><th>峰值 GB</th></tr></thead><tbody><tr><td>0</td><td>79070</td><td>16.301</td><td>9.629</td><td>11.209</td><td>2.078</td><td>28.479</td><td>2.751</td><td>0.089</td><td>0.423</td><td>6.428</td><td>65.67</td></tr><tr><td>1</td><td>76000</td><td>16.079</td><td>9.115</td><td>11.276</td><td>1.624</td><td>26.089</td><td>6.263</td><td>0.089</td><td>0.421</td><td>5.898</td><td>64.42</td></tr><tr><td>2</td><td>77023</td><td>16.251</td><td>9.495</td><td>11.065</td><td>2.002</td><td>31.632</td><td>0.001</td><td>0.089</td><td>0.449</td><td>7.714</td><td>64.84</td></tr><tr><td>3</td><td>76019</td><td>16.757</td><td>9.472</td><td>10.896</td><td>1.886</td><td>28.450</td><td>2.984</td><td>0.089</td><td>0.420</td><td>5.948</td><td>64.43</td></tr></tbody></table></div>
+<p class="sub">单位为秒，按 CUDA 同步边界记录。每卡一局，全序列按层重计算，激活移至主机的耗时包括在前后向内。梯度归并为逐张量 NCCL AllReduce，未覆盖初始化和小规模元数据交换。Adam 含 FP32 分片工作区及变化统计。显存峰值是 PyTorch allocated，按十进制 GB。</p>
+<p>从有梯度前向至 Adam 和变化检查结束，各卡用时 44.72–45.76 s，加上独立旧策略重算为 54.20–54.88 s。四卡合计处理 308,112 个时序 token，其中 2,984 个决策进入损失。这里包含同步等待，未计入导出和更新后校验。较快的卡最多等待 6.26 s，长于梯度归并本身。</p>
+<div class="scroll"><table class=""><thead><tr><th>模块</th><th>训练参数</th><th>梯度 L2</th><th>BF16 值变化数</th></tr></thead><tbody><tr><td>输入嵌入</td><td>1,032,908,800</td><td>0.00120908</td><td>154,408</td></tr><tr><td>GDN 与卷积</td><td>1,617,695,232</td><td>0.0327235</td><td>47,256,675</td></tr><tr><td>MLP</td><td>4,831,838,208</td><td>0.0279671</td><td>202,300,012</td></tr><tr><td>归一化</td><td>266,240</td><td>0.000676146</td><td>947</td></tr><tr><td>全注意力</td><td>469,766,144</td><td>0.0145091</td><td>14,715,413</td></tr><tr><td>LM 输出头</td><td>1,032,908,800</td><td>0.0201825</td><td>392,531</td></tr></tbody></table></div>
+<p>训练参数共 8,985,383,424。梯度按卡求和，rank 0 的汇总如上。视觉特征由冻结的视觉编码器生成，动作编解码器和草稿网络冻结。GDN 连续重放历史，全注意力只保留思考轮及对应观测，动作轮仅轮内可见。没有复用语言隐藏状态。</p>
+    <p>同步采用新快照和进程重启。导出到内存盘 15.52 s，新进程中策略与引擎初始化 62.32 s，后者含量化、加载和建图，无法拆出纯传输。旧引擎先退出，避免复用旧 KV、GDN、量化缓存或动作头。新权重回采 32 块，终局奖励 0，初态与训练组一致。</p>
+<div class="scroll"><table class=""><thead><tr><th>版本</th><th>FP8 首层 MLP 指纹</th><th>动作头样本指纹</th><th>独立打包核对</th></tr></thead><tbody><tr><td>v0</td><td>2fb9b48553b206f1</td><td>f962a880e42d031d</td><td>匹配</td></tr><tr><td>v1</td><td>2d16647788c61110</td><td>b9aa841e5e88522f</td><td>匹配</td></tr></tbody></table></div>
+<div class="scroll"><table class=""><thead><tr><th>整卡峰值 · MiB</th><th>卡 0</th><th>卡 1</th><th>卡 2</th><th>卡 3</th><th>最大采样间隔 s</th></tr></thead><tbody><tr><td>采样进程</td><td>22765</td><td>1</td><td>1</td><td>1</td><td>0.292</td></tr><tr><td>训练进程</td><td>65674</td><td>65730</td><td>65232</td><td>65030</td><td>8.640</td></tr><tr><td>重启与验证</td><td>22763</td><td>1</td><td>1</td><td>1</td><td>0.319</td></tr></tbody></table></div>
+<p class="sub">卡号是选卡内顺序。nvidia-smi 目标采样间隔 200 ms，包含进程外 CUDA 占用，可能漏过短峰值。单卡采样时其余卡没有模型任务。</p>
+<h2 id="gap">05　行为分数与策略偏差</h2>
+<p>目标分布独立核算覆盖路由和投机验证。v0 调度记录最大绝对偏差 1.5e-05，v1 为 1.5e-05。这项检查验证采样分数的计算，不能替代跨后端对照。</p>
+<div class="scroll"><table class=""><thead><tr><th>比较</th><th>位置</th><th>token</th><th>平均 |Δlogp|</th><th>最大 |Δlogp|</th><th>平均比值</th><th>超 ±20%</th><th>采样 KL</th></tr></thead><tbody><tr><td>训练旧策略 vs 采样端</td><td>全部</td><td>2984</td><td>0.48889</td><td>18.50681</td><td>0.9944</td><td>25.5%</td><td>0.37410</td></tr><tr><td>训练旧策略 vs 采样端</td><td>路由</td><td>328</td><td>0.70009</td><td>11.77062</td><td>0.9955</td><td>40.2%</td><td>0.50327</td></tr><tr><td>训练旧策略 vs 采样端</td><td>文本</td><td>1376</td><td>0.01934</td><td>0.88424</td><td>1.0024</td><td>2.8%</td><td>0.00240</td></tr><tr><td>训练旧策略 vs 采样端</td><td>后 4 码</td><td>1280</td><td>0.93954</td><td>18.50681</td><td>0.9854</td><td>46.1%</td><td>0.74057</td></tr><tr><td>训练前向 vs 独立重算</td><td>全部</td><td>2984</td><td>0.00000</td><td>0.00000</td><td>1.0000</td><td>0.0%</td><td>0.00000</td></tr><tr><td>训练前向 vs 独立重算</td><td>路由</td><td>328</td><td>0.00000</td><td>0.00000</td><td>1.0000</td><td>0.0%</td><td>0.00000</td></tr><tr><td>训练前向 vs 独立重算</td><td>文本</td><td>1376</td><td>0.00000</td><td>0.00000</td><td>1.0000</td><td>0.0%</td><td>0.00000</td></tr><tr><td>训练前向 vs 独立重算</td><td>后 4 码</td><td>1280</td><td>0.00000</td><td>0.00000</td><td>1.0000</td><td>0.0%</td><td>0.00000</td></tr><tr><td>更新后 vs 更新前</td><td>全部</td><td>2984</td><td>0.10846</td><td>2.40994</td><td>1.0338</td><td>16.2%</td><td>0.03748</td></tr><tr><td>更新后 vs 更新前</td><td>路由</td><td>328</td><td>0.16156</td><td>1.31569</td><td>1.0502</td><td>26.2%</td><td>0.04671</td></tr><tr><td>更新后 vs 更新前</td><td>文本</td><td>1376</td><td>0.01974</td><td>0.97454</td><td>1.0017</td><td>2.5%</td><td>0.00270</td></tr><tr><td>更新后 vs 更新前</td><td>后 4 码</td><td>1280</td><td>0.19023</td><td>2.40994</td><td>1.0641</td><td>28.4%</td><td>0.07250</td></tr></tbody></table></div>
+<p>按 token 加权。表中的文本包括主动停止符，思考吞吐另按内容统计。Δ 为前项减后项，采样 KL 估计取 exp(Δ) − 1 − Δ 的均值。首 token 在思考、动作首码和完成之间路由。首轮强制思考、观测与强制后缀不计损失，文本自主停止符计入损失。</p>
+    <div class="note">训练端先用旧策略重算，再做有梯度前向，二者的更新前 KL 门限 0.01。此门限不约束跨后端或更新后的 KL。SGLang 递推与训练端整段 FP8 重算在动作上偏差明显，确切来源未完全定位。Miles 使用上限 2 的截断重要性权重校正，截断比例为 1.5%–3.2%，截断后有效样本占比 81.7%–91.8%。更新结果只用于验证工程链路。</div>
+<p class="sub">两次 SGLang 退出均提示共享 CUDA 张量的释放顺序和一个信号量待清理。进程返回码为 0，退出后四卡各占用 1 MiB，ABC 端口已关闭。两次正式模拟器进程均未记录 EGL 重建。</p>
+<h2 id="scope">06　实际执行路径与对比边界</h2>
+<div class="scroll"><table class=""><thead><tr><th>运行时</th><th>目标 FP8 张量</th><th>视觉图回放</th><th>prefill 图 / 调用</th><th>文本图 / 调用</th><th>动作短图 / 调用</th></tr></thead><tbody><tr><td>采样</td><td>152</td><td>315</td><td>332 / 332</td><td>254 / 254</td><td>1600 / 1600</td></tr><tr><td>回采</td><td>152</td><td>30</td><td>35 / 35</td><td>64 / 64</td><td>160 / 160</td></tr></tbody></table></div>
+<p>H20，Torch 2.13.0+cu129，SGLang 0.5.23+miles.de700e69，FA3。以 BF16 权重在线量化为 FP8，DFlash2 对文本提议，动作轮跳过草稿、短块验证并用子词表。逐 token 分数要求关闭可选尾部融合图。视觉图为 Ora 的视觉尾部缓存，命中数取最后一次 prefill 的调度器读数。没有测上游 Native 或其他 GPU。运行环境保留了 <code>SGLANG_SKIP_SGL_KERNEL_VERSION_CHECK=1</code>。</p>
+    <p>对照来自 9c9f01f 的存档，旧版 BF16、无投机、关闭 decode 图、思考及路由贪心、输出头局部训练，4 局奖励 [1, 1, 0, 1]。本次文本温度 0.65，路由和动作 0.25，主干与完整头部更新，独立重启。场景编号、任务、单环境并发、4 局预算、策略种子起点和验证上限相同。无法从旧报告逐像素核验初态。各测一次，不以收瓶数据代替摆盘基准，不推断收敛、跨硬件或 Native 加速。</p>
+    <p><a href="https://ora-omni.github.io/#rl">官方项目页</a>描述组 16、二值终奖、联合思考与动作、冻结视觉和 Dr. GRPO。核查时<a href="https://github.com/amazon-far/Ora/tree/851ec44c128d8507c576c1036290cf78af5b2fad">公开源码</a>仍缺独立技术报告和训练配方。这里使用公开权重、组 4、同步、无标准差缩放、clip 0.2、Adam 2e-6 及一次更新。Miles 提供损失和重要性校正，训练采用 torchrun 数据并行，未启用 Ray 或 Megatron。具体假设见 <code>docs/online-rl.md</code>。</p>
+    <details><summary>查看版本和运行时来源</summary><p>实现 <code>52ec8b3d79f17635dbf90c6f17b5098c926b1bf0</code><br>Miles <code>6161844192f3068ddd75d5b592c2cb93464ee6a6</code><br>ABC <code>48701ce5a242f5ce9e86b107aa5a2bff4448f870</code><br>SGLang <code>de700e693026ae36891047ba6524bd4ac74f17ce</code><br>Ora 补丁 <code>dae1879b43c73474e5cd03ad87e9b62d6899141784a5fc00f1a8f3a6773934fa</code><br>模块 <code>sglang/__init__.py</code> 和 <code>serving/sglang/overlay/sitecustomize.py</code></p></details>
+    <footer>Ora Sim RL　·　一次工程验证　·　配套数据 ora-online-rl.json　·　记录按同机单调时钟整理。</footer></main></body></html>

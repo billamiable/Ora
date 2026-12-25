@@ -2,6 +2,8 @@
 
 本 fork 的工程验证覆盖 16 个独立 ABC MuJoCo 摆盘环境、单个或四个共享的 SGLang 调度器、独立的四卡 actor 和两次有效更新。仅验证计算链路，未检验收敛。
 
+[查看本次 4+4 异步对照](performance/ora-score-centering.html) · [实测时间轴](performance/ora-score-centering.svg)
+
 ## 公开依据和实现选择
 
 - [Ora 项目页 RL 部分](https://ora-omni.github.io/#rl) 说明从 mid-training 检查点出发，在 29 个 ABC 任务和 75 个推理任务上训练 200 次更新，Miles + SGLang，组大小 16，终局二值奖励，联合训练思考和动作，视觉编码器冻结。Dr. GRPO 按组减均值、不除以标准差，clip 0.2，Adam 学习率 2e-6。页面还描述了 KL 小于 0.01 和最多滞后一版的限制。
@@ -121,6 +123,26 @@ MAE 和 P95 都基于同一决策的 |logp(actor) − logp(SGLang)|，单位为 
 - 种子 1200 的第一个 BF16 动作首码在完整重算时已有约 0.323 的绝对差，换成服务端隐藏状态后该位置对齐。第一次普通动作被淘汰后，第二块与第三块首码隐藏向量余弦约 0.9945 和 0.9769，第三块首码差约 3.97。两条轨迹均未把 DFlash2 的 mask 行 248075 作为实际输入。草稿仍用该行。首码使用完整输出头，后四码的子头映射与全头选行已在热更预检中核对。相同隐藏状态下后四码仍有小得多的偏差。
 - 已将主要偏差定位到输出投影前的隐藏状态，尚未隔离首个偏离层。已核对输入、显式位置、视觉特征、会话保留长度和连续 GDN 输入，但未证明推理端每层 KV/GDN 数值与 actor 重算相同。矩阵形状、递推与分块、推理端投机提交路径均待进一步隔离。无证据支持改温度、删历史或改掩码，本轮保留原计算。没有可声称已修正的后测数据。
 - 待官方训练代码公开后，比较其分块、可见性、M-RoPE、GDN 状态更新与动作投影，在同一批决策上重测是否消除偏差。当前不能用 TIS 或同版本 actor 一致性证明训推贴合，也不能据此推定对成功率、拒绝概率或吞吐的影响。
+
+## H20 4+4 实测与复跑
+
+- **[两版对照报告](performance/ora-score-centering.html)** · [同刻度时间轴 SVG](performance/ora-score-centering.svg) · [本次 JSON](performance/ora-score-centering.json)。下载 HTML 即可离线阅读，包含时间线，悬停或轻触区间可查看边界。
+- [原版 4+4 报告](performance/ora-online-rl.html) · [原始 JSON](performance/ora-online-rl.json)。保留 `fed0eed` 中的文件，运行实现为 `9987c01`。原版 KL 比较同后端的 v0 和 v1，本次只顺带比较消费策略和实际采样分布，统计量不可直接相减。
+- [1+4 重启诊断](performance/ora-online-rl-1plus4.html) 与 [更早的四局记录](performance/ora-online-rl-471f3bb.html) 单独保留。历史标识仅说明数据来源。
+
+本次正式运行实现为 `2b7dbb0a811e36d5791751a4ed050bfbc20c0786`，工作树额外放入第二条提交的监控脚本。复跑时使用上文的环境、变量及新的空闲输出目录，`profile_online_rl.py` 会记录实际运行的 HEAD。若需要相同的实现标识，先在独立工作树检出上述实现，只复制 `scripts/profile_online_rl.py`，汇总时回到含报告的版本。
+
+```bash
+profile="$(mktemp -d /dev/shm/ora-center-XXXXXX)/trace"
+CUDA_VISIBLE_DEVICES=4,5,6,7,0,1,2,3 "$SGLANG_PYTHON" scripts/profile_online_rl.py \
+    --checkpoint "$base" --draft "$draft" --output "$profile" --hot --score-centering \
+    --seed 1200 --chunks 80 --probe-chunks 32 --max-groups 3
+"$SGLANG_PYTHON" scripts/compare_centering.py --trace "$profile" --prefix "$profile/comparison"
+```
+
+本次另传入 `--prior-trace` 指向原版的原始采集目录，离线核验首帧、状态、协议、温度、种子和生成序列。只有聚合 JSON 时可以省略，报告不会声称逐局比对。大体积模型快照、轨迹与图像均留在运行主机。若要运行默认的原版算法，去掉 `--score-centering`，用 `scripts/summarize_online_rl.py --trace "$profile" --data "$profile/result.json" --report "$profile/report.html"` 汇总。均使用独立目录，避免覆盖旧数据。
+
+直接执行 `python3 scripts/compare_centering.py` 可从仓库两份 JSON 重新生成 HTML 与 SVG。执行 `python3 -m unittest discover -s ora/tests/rl -p test_online_profile.py` 检查原报告与新报告、时间边界、掩码和两次更新，无需 GPU。原版与本次各跑一次，完整墙钟包含初始化、重叠、校验、回采和退出。训练进程分阶段 CUDA 同步，主机时间取本机单调时钟。每 200 ms 采样整卡显存，可能遗漏瞬时峰值。本次没有评估收敛。
 
 ## SGLang Native 兼容性
 
