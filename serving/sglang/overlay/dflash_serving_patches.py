@@ -533,6 +533,9 @@ def install_custom_logit_chain(module):
         return orig_accept(self, **kw)
 
     cls._accept_block = _accept_block
+    if os.environ.get("ORA_RL_STATS"):
+        from ora.rl.online.audit import observe
+        forward_batch_generation = observe(forward_batch_generation, _action_only, _short, module)
     cls.forward_batch_generation = forward_batch_generation
     if os.environ.get("DFLASH_APPEND_GRAPH", "1") == "1":
         _graph_append(cls)

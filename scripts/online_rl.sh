@@ -1,0 +1,13 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+export SGLANG_PYTHON=${SGLANG_PYTHON:-"$PWD/envs/sglang/.venv/bin/python"}
+export ABC_ROOT=${ABC_ROOT:-"$PWD/ora/external/abc-rigor"}
+export ABC_PYTHON=${ABC_PYTHON:-"$PWD/envs/abc-sim/.venv/bin/python"}
+export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1
+export PLAYGROUND_PRECISION=fp8 OMNI_VISION_PREENCODE=0 OMNI_GDN_PREFILL_GRAPH=0
+export DFLASH_GUARD_V2=0 DFLASH_LIGHT_ACCEPT=1 OMNI_VISION_GRAPH=1 DFLASH_ACTION_SKIP=1
+export DFLASH_TAIL_GRAPH=0 DFLASH_APPEND_GRAPH=1 DFLASH_GDN_FOLD=1 DFLASH_SHORT_BLOCK=4
+export OMNI_ACTION_HEAD=1 DFLASH_GREEDY_DRAFTS=1
+export GLOO_SOCKET_IFNAME=lo NCCL_SOCKET_IFNAME=lo
+exec "$SGLANG_PYTHON" -u -m ora.rl.online.train "$@"

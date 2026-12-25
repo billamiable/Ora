@@ -1,0 +1,279 @@
+{
+  "seeds": [
+    1200,
+    1201
+  ],
+  "evidence": {
+    "online": {
+      "sessions": 2,
+      "unique_slots": 2,
+      "features": 45,
+      "requests": 52,
+      "max_error": 7.256865501403809e-06,
+      "graphs": {
+        "prefill": {
+          "calls": 52,
+          "graphs": 52,
+          "histogram": {
+            "1": 52
+          },
+          "total": 52
+        },
+        "short": {
+          "calls": 240,
+          "graphs": 240,
+          "histogram": {
+            "1": 240
+          },
+          "total": 240
+        },
+        "long": {
+          "calls": 86,
+          "graphs": 86,
+          "histogram": {
+            "1": 86
+          },
+          "total": 86
+        }
+      },
+      "max_batch": 1,
+      "max_active": 1,
+      "weights": {
+        "per_token": 152,
+        "tensors": 152,
+        "probe": "model.layers.0.mlp.gate_up_proj.weight",
+        "fp8": "2fb9b48553b206f13a5a1d8cc04c7958559d6d2d6c37c4e59013a20ab09a9c12",
+        "head": "f962a880e42d031d736c0bb4a3f91c40720ebce2c6d9248b18e4e7df579fec82"
+      }
+    },
+    "fp8": {
+      "sessions": 2,
+      "unique_slots": 2,
+      "features": 45,
+      "requests": 52,
+      "max_error": 7.256865501403809e-06,
+      "graphs": {
+        "prefill": {
+          "calls": 52,
+          "graphs": 52,
+          "histogram": {
+            "1": 52
+          },
+          "total": 52
+        },
+        "short": {
+          "calls": 240,
+          "graphs": 240,
+          "histogram": {
+            "1": 240
+          },
+          "total": 240
+        },
+        "long": {
+          "calls": 86,
+          "graphs": 86,
+          "histogram": {
+            "1": 86
+          },
+          "total": 86
+        }
+      },
+      "max_batch": 1,
+      "max_active": 1,
+      "weights": {
+        "per_token": 152,
+        "tensors": 152,
+        "probe": "model.layers.0.mlp.gate_up_proj.weight",
+        "fp8": "2fb9b48553b206f13a5a1d8cc04c7958559d6d2d6c37c4e59013a20ab09a9c12",
+        "head": "f962a880e42d031d736c0bb4a3f91c40720ebce2c6d9248b18e4e7df579fec82"
+      }
+    },
+    "bf16": {
+      "sessions": 2,
+      "unique_slots": 2,
+      "features": 45,
+      "requests": 52,
+      "max_error": 7.62939453125e-06,
+      "graphs": {
+        "prefill": {
+          "calls": 52,
+          "graphs": 52,
+          "histogram": {
+            "1": 52
+          },
+          "total": 52
+        },
+        "short": {
+          "calls": 240,
+          "graphs": 240,
+          "histogram": {
+            "1": 240
+          },
+          "total": 240
+        },
+        "long": {
+          "calls": 85,
+          "graphs": 85,
+          "histogram": {
+            "1": 85
+          },
+          "total": 85
+        }
+      },
+      "max_batch": 1,
+      "max_active": 1,
+      "weights": {
+        "per_token": 0,
+        "tensors": 0,
+        "bf16": "d3171e2f1646056892069cb7d34795e9b1fdc2fd4d8abd2fd3119c29d6731b02",
+        "head": "f962a880e42d031d736c0bb4a3f91c40720ebce2c6d9248b18e4e7df579fec82"
+      }
+    }
+  },
+  "summary": {
+    "thinking": {
+      "n": 490,
+      "online_vs_fp8": {
+        "mae": 0.0,
+        "p95": 0.0,
+        "maximum": 0.0
+      },
+      "fp8": {
+        "mae": 0.01790677579497513,
+        "p95": 0.11640538871288295,
+        "maximum": 0.7026829719543457
+      },
+      "bf16": {
+        "mae": 0.0049658946707063795,
+        "p95": 0.03069198951125141,
+        "maximum": 0.17437028884887695
+      },
+      "actor_change": {
+        "mae": 0.017165179440642612,
+        "p95": 0.08240095674991607,
+        "maximum": 0.8893780708312988
+      },
+      "engine_change": {
+        "mae": 0.013638441435945045,
+        "p95": 0.09463433101773261,
+        "maximum": 0.5034265518188477
+      },
+      "mae_drop": {
+        "absolute": 0.012940881124268751,
+        "relative": 0.7226806920707706
+      },
+      "p95_drop": {
+        "absolute": 0.08571339920163154,
+        "relative": 0.7363353204639518
+      }
+    },
+    "first": {
+      "n": 48,
+      "online_vs_fp8": {
+        "mae": 0.0,
+        "p95": 0.0,
+        "maximum": 0.0
+      },
+      "fp8": {
+        "mae": 0.5569193790021624,
+        "p95": 2.5692113518714903,
+        "maximum": 3.5127458572387695
+      },
+      "bf16": {
+        "mae": 0.6278091431352854,
+        "p95": 2.4248201727867125,
+        "maximum": 3.973862886428833
+      },
+      "actor_change": {
+        "mae": 0.22359721929387888,
+        "p95": 0.5667490780353546,
+        "maximum": 1.9986519813537598
+      },
+      "engine_change": {
+        "mae": 0.19254400446637496,
+        "p95": 0.4958079010248184,
+        "maximum": 2.462908983230591
+      },
+      "mae_drop": {
+        "absolute": -0.07088976413312298,
+        "relative": -0.1272890957038285
+      },
+      "p95_drop": {
+        "absolute": 0.14439117908477783,
+        "relative": 0.0562005842686313
+      }
+    },
+    "other": {
+      "n": 192,
+      "online_vs_fp8": {
+        "mae": 0.0,
+        "p95": 0.0,
+        "maximum": 0.0
+      },
+      "fp8": {
+        "mae": 0.9685841112949921,
+        "p95": 4.554499149322508,
+        "maximum": 10.974274635314941
+      },
+      "bf16": {
+        "mae": 0.9599495800088675,
+        "p95": 4.522947573661803,
+        "maximum": 11.654541969299316
+      },
+      "actor_change": {
+        "mae": 0.17730557188841564,
+        "p95": 0.7937233448028559,
+        "maximum": 2.4642786979675293
+      },
+      "engine_change": {
+        "mae": 0.13204402246981317,
+        "p95": 0.6350282758474345,
+        "maximum": 1.145561933517456
+      },
+      "mae_drop": {
+        "absolute": 0.00863453128612457,
+        "relative": 0.008914591087582724
+      },
+      "p95_drop": {
+        "absolute": 0.03155157566070521,
+        "relative": 0.006927562093276179
+      }
+    },
+    "all": {
+      "n": 730,
+      "online_vs_fp8": {
+        "mae": 0.0,
+        "p95": 0.0,
+        "maximum": 0.0
+      },
+      "fp8": {
+        "mae": 0.3033898626031234,
+        "p95": 1.8370783209800663,
+        "maximum": 10.974274635314941
+      },
+      "bf16": {
+        "mae": 0.29709376249430464,
+        "p95": 1.7969177603721582,
+        "maximum": 11.654541969299316
+      },
+      "actor_change": {
+        "mae": 0.07285790993780393,
+        "p95": 0.437897080183029,
+        "maximum": 2.4642786979675293
+      },
+      "engine_change": {
+        "mae": 0.056544384701648215,
+        "p95": 0.3555179953575134,
+        "maximum": 2.462908983230591
+      },
+      "mae_drop": {
+        "absolute": 0.0062961001088187585,
+        "relative": 0.020752506543222714
+      },
+      "p95_drop": {
+        "absolute": 0.04016056060790807,
+        "relative": 0.021861104205117797
+      }
+    }
+  }
+}

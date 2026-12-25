@@ -96,4 +96,4 @@ Coming soon.
 
 ## Reinforcement learning
 
-Coming soon.
+This fork includes an [experimental online RL example](docs/online-rl.md) for ABC simulation. It uses Miles and SGLang to update the language backbone and output head jointly on reasoning and actions with 16 concurrent simulations, two asynchronous updates and persistent sharded Adam.

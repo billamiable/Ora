@@ -16,7 +16,7 @@ import torch
 # TRT parity (with serve.py's processor fix): a non-fired guard row is p conditioned on token != prev
 _GUARD_V2 = os.environ.get("DFLASH_GUARD_V2", "1") == "1"
 
-_KNOWN = {"one_model_protocol", "sampling", "suffix", "force", "chat", "guard", "__req__"}
+_KNOWN = {"one_model_protocol", "sampling", "suffix", "force", "chat", "guard", "sample_route", "__req__"}
 _state = {}  # device -> bool tensor [pool slots]: repeat guard fired on the committed path of the current turn
 
 

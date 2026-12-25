@@ -33,6 +33,14 @@ def register(hooks):
         def init(self, config, *args, **kwargs):
             initialize(self, config, *args, **kwargs)
             self.ora_precision = getattr(config, "ora_precision", None)
+            if os.getenv("ORA_RL_STATS") and cls.__name__ == "Qwen3_5ForConditionalGeneration":
+                # A shared dynamic scale can couple logits to rejected drafts.
+                from sglang.srt.layers.quantization.fp8 import Fp8LinearMethod
+
+                for layer in self.modules():
+                    method = getattr(layer, "quant_method", None)
+                    if isinstance(method, Fp8LinearMethod):
+                        method.use_per_token_if_dynamic = True
 
         def load(self, weights):
             if self.ora_precision == "fp8":

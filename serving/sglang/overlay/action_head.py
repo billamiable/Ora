@@ -68,3 +68,6 @@ def install(module):
         return full
 
     cls._compute_lm_head = _compute_lm_head
+    if os.environ.get("ORA_SCORE_TAP"):
+        from ora.rl.online.tap import install
+        install(cls)

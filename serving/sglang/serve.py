@@ -373,6 +373,8 @@ class FastProtocolProcessor:
             force, guard = params.get("force"), params.get("guard")
             if not out:
                 row, t, k = 0, 1.0, 1  # route token: greedy over the allowed first tokens (TRT runner rule)
+                if params.get("sample_route", False):
+                    row, t, k = 0, action_t, action_k
                 if force is not None:
                     forced.append((i, force))
                 elif guard is not None and guard[0] == 0:
